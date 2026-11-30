@@ -3,6 +3,33 @@
 import { NETWORKS, ss58ToPubkey, finalizedHead } from 'flop-receipt-root';
 
 const UA = { 'user-agent': 'flop-spend (+https://github.com/xbtMelchizedek/flop-spend)', accept: 'application/json' };
+const RETRYABLE = new Set([408, 425, 429, 500, 502, 503, 504]);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Retry transient 5xx, 429 and network errors with exponential backoff. 4xx (including testnet /api/health 404) is not retried. */
+export function withRetry(base = globalThis.fetch, { retries = 4, baseMs = 200 } = {}) {
+  return async (url, init = {}) => {
+    let lastErr;
+    for (let i = 0; i <= retries; i++) {
+      try {
+        const r = await base(url, init);
+        if (RETRYABLE.has(r.status) && i < retries) {
+          await r.arrayBuffer().catch(() => {});
+          await sleep(baseMs * 2 ** i);
+          continue;
+        }
+        return r;
+      } catch (e) {
+        lastErr = e;
+        if (i >= retries) throw e;
+        await sleep(baseMs * 2 ** i);
+      }
+    }
+    throw lastErr;
+  };
+}
+
+export const defaultFetch = withRetry(globalThis.fetch);
 
 export class InputError extends Error {
   constructor(field, msg) { super(`${field}: ${msg}`); this.field = field; }
@@ -32,7 +59,7 @@ export async function getJson(fetchImpl, url) {
 }
 
 /** Newest-first settlements where `address` is the agent, up to maxRows. */
-export async function agentSettlements(network, address, { maxRows = 1000, fetchImpl = globalThis.fetch } = {}) {
+export async function agentSettlements(network, address, { maxRows = 1000, fetchImpl = defaultFetch } = {}) {
   const net = NETWORKS[network];
   if (!net) throw new InputError('network', `unknown network ${network}`);
   checkAddress(address);

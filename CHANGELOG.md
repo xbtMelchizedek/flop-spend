@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.3 (2026-11-30)
+
+- CI replays a real testnet recording (`npm run record -- --network testnet`). `flop-spend status` picks testnet once settlements exist, and `has-spent` answers from that recording.
+- The dashboard build retries transient explorer 5xx, and if testnet is unreadable it republishes the last good snapshot (including `epoch.json`) marked stale instead of publishing a fresh devnet measurement as current. The page shows network and generated time on a stale snapshot rather than an empty window.
+- If the requested 86,400-block window has more settlements than one build can re-read on chain, the window is shortened so it stays complete.
+- README field notes: testnet `/api/health` is still 404 (expected); the head comes from `/api/stats` and `/api/blocks/<n>` pinned on `https://testnet.flop.network`. Settlement row fields match devnet, including `escrow = minerPaid + burned + unusedEscrow`.
+
+
 ## 0.1.2 (2026-11-30)
 
 - Dashboard lookup, status and empty table use adapted Arc free input, alert and empty-state CSS (MIT, `web/arc/`), re-skinned to the existing foundation tokens, instead of generic form and message styles.

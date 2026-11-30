@@ -43,7 +43,7 @@ Testnet is used **as soon as it has settlements**. Until then, every answer and 
 - the testnet explorer's finalized head and settlement count, read directly; and
 - the stage of [justweight](https://github.com/xbtMelchizedek/justweight)'s testnet watcher, from its published snapshot, as a second signal.
 
-When the explorer is down, `has-spent` exits 2 with the explorer's own error. The dashboard republishes its last good build marked stale, or shows an empty state with the reason. It never shows numbers it couldn't check.
+When the explorer is down, `has-spent` exits 2 with the explorer's own error. The dashboard retries transient 5xx, then republishes its last good build (including `epoch.json`) marked stale, or shows an empty state with the reason. It will not replace that snapshot with a fresh devnet measurement just because the testnet explorer returned 5xx. It never shows numbers it couldn't check. Stale pages keep the last good network and generated time visible.
 
 ## How the check works
 
@@ -51,7 +51,7 @@ When the explorer is down, `has-spent` exits 2 with the explorer's own error. Th
 2. **Finality.** Only rows at or below the explorer's finalized head count.
 3. **Chain.** The newest few are re-read over JSON-RPC with [flop-receipt-root](https://github.com/xbtMelchizedek/flop-receipt-root), with the genesis hash pinned: the block hash, the `Settled` event (minerPaid, burned, aggregate G_n) and the channel (agent, miner, model, escrow). Any difference is reported field by field.
 
-The dashboard does the same for **every** settlement in its window: the last 86,400 blocks, about 24 hours on devnet. The first live build re-read 1,164 settlements from 94 addresses on chain in under 6 minutes. Its window ends at whichever finalized head is older, the explorer's or the RPC node's. It also publishes `epoch.json`, a Merkle root over those settlements, so any one receipt can be checked with `npx github:xbtMelchizedek/flop-receipt-root verify`.
+The dashboard does the same for **every** settlement in its window: the last 86,400 blocks, about 24 hours on devnet (about 29 hours on testnet at a 1.2s block time). If that range has more settlements than one build can re-read on chain (default 3,000), the window is shortened so it stays complete. The first live build re-read 1,164 settlements from 94 addresses on chain in under 6 minutes. Its window ends at whichever finalized head is older, the explorer's or the RPC node's. It also publishes `epoch.json`, a Merkle root over those settlements, so any one receipt can be checked with `npx github:xbtMelchizedek/flop-receipt-root verify`. A failed rebuild republishes the last good `epoch.json` next to `spend.json`, so the link does not 404.
 
 ## Agents
 
@@ -59,7 +59,7 @@ The dashboard does the same for **every** settlement in its window: the last 86,
 flop-spend has-spent <SS58> [--network auto|devnet|testnet] [--check 3] [--max-rows 1000] [--json]
 flop-spend status
 flop-spend mcp
-flop-spend build [--out _site] [--last-blocks 86400]
+flop-spend build [--out _site] [--last-blocks 86400] [--last-good DIR]
 ```
 
 As an MCP server it provides `flop_has_spent` (address, network, check) and `flop_spend_status`:
@@ -80,7 +80,7 @@ if (r.spent && r.verified) console.log(r.spentFlop, 'FLOP on', r.network);
 
 - `has-spent` reads up to `--max-rows` (default 1000) of an address's settlements. If it has more, the total is labelled as covering only the newest ones, and the explorer's full count is shown next to it.
 - The dashboard covers a recent window, not all history. Use `has-spent` for one address's full history.
-- The testnet RPC (`https://testnet.flop.network`) answers with the pinned testnet genesis. The testnet explorer's settlement API is not up yet, so the testnet path has only been tested against synthetic responses. The first real testnet build will show whether its shape matches devnet's.
+- The testnet RPC (`https://testnet.flop.network`) answers with the pinned testnet genesis. The testnet explorer (`https://testnet.flopscan.io`) still returns HTTP 404 for `/api/health`; the finalized head is read from `/api/stats` and `/api/blocks/<n>` and checked against that RPC pin. `/api/settlement-prices` is up and uses the same row fields as devnet, including `escrow = minerPaid + burned + unusedEscrow`. Testnet is much denser than devnet (tens of thousands of settlements, often one every couple of blocks), so a 24-hour dashboard window may be shortened to what one build can re-read. Transient `503 Era-T reader unavailable` responses on `/api/blocks/<n>` and `/api/settlement-prices` do occur; the build retries them, and CI also replays a real testnet recording.
 - Two sources run by the same project can be wrong together. The chain check catches an explorer that misreports. It can't catch a chain that settled something it shouldn't have.
 
 ## Part of the agent inference kit
@@ -94,8 +94,9 @@ git clone https://github.com/xbtMelchizedek/flop-spend && cd flop-spend
 npm install && npm test
 npm run build      # live: build _site/ from the network
 npm run record     # re-record test/fixtures/devnet_replay.json from live devnet
+npm run record -- --network testnet   # re-record test/fixtures/testnet_replay.json
 ```
 
-The tests replay one real devnet recording: every explorer response and chain read from a build and two `has-spent` calls. Testnet outages, disagreements and filter failures are labelled synthetic edits on top of it (see `test/fixtures/README.md`). One dependency: flop-receipt-root. See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+The tests replay two real recordings, one from devnet and one from testnet: every explorer response and chain read from a build and two `has-spent` calls. Outages, disagreements and filter failures are labelled synthetic edits on top of those recordings (see `test/fixtures/README.md`). One dependency: flop-receipt-root. See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 
 MIT. The page uses Arc UI foundation tokens and adapted free Arc input, badge, alert and empty-state CSS (MIT, Copyright (c) 2026 Elia Kuratli; see `web/arc/LICENSE`).

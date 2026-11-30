@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, existsSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildData, fallbackData } from '../src/build.mjs';
+import { buildData, fallbackData, fallbackEpoch, shouldHoldLastGood } from '../src/build.mjs';
 import { networkStatus } from '../src/status.mjs';
 import { main } from '../src/cli.mjs';
+import { withRetry } from '../src/explorer.mjs';
 import { verifyProof, leafHash, unhex } from 'flop-receipt-root';
 import { fx, replayFetch, replayChain } from './replay.mjs';
 
@@ -102,7 +103,8 @@ test('cli build degrades: explorer 503 with no previous site gives an empty stat
   await main(['build', '--out', dir2, '--last-blocks', String(lastBlocks)], { out: () => {}, fetchImpl: replayFetch({ ...down, 'flop-spend/data/spend.json': { status: 200, body: JSON.stringify(prev) } }), chainFor: replayChain() });
   const stale = JSON.parse(readFileSync(join(dir2, 'data/spend.json'), 'utf8'));
   assert.equal(stale.stale.since, prev.generatedAt);
-  assert.match(stale.stale.reason, /503/);
+  // With a previous snapshot, a testnet explorer outage holds last good and does not try a fresh devnet build.
+  assert.match(stale.stale.reason, /testnet explorer/);
   assert.equal(stale.agents.length, 1);
   assert.ok(!existsSync(join(dir2, 'data/epoch.json')));
 });
@@ -120,4 +122,77 @@ test('fallbackData with nothing published is an explicit empty state', async () 
   const d = await fallbackData('x', { fetchImpl: async () => { throw new Error('offline'); }, now });
   assert.equal(d.unavailable, 'x');
   assert.equal(d.network, null);
+});
+
+test('withRetry retries 503 then returns success; 404 is not retried', async () => {
+  let n = 0;
+  const flaky = async () => {
+    n += 1;
+    if (n < 3) return new Response('down', { status: 503 });
+    return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  const r = await withRetry(flaky, { retries: 4, baseMs: 1 })('https://example.invalid/api');
+  assert.equal(r.status, 200);
+  assert.equal(n, 3);
+  n = 0;
+  const missing = await withRetry(async () => { n += 1; return new Response('', { status: 404 }); }, { retries: 4, baseMs: 1 })('https://example.invalid/api/health');
+  assert.equal(missing.status, 404);
+  assert.equal(n, 1);
+});
+
+test('build shortens the window when maxRows would cut it short', async () => {
+  const { data, epoch } = await buildData({ lastBlocks, maxRows: 5, fetchImpl: replayFetch(), chainFor: replayChain(), now });
+  assert.ok(data.window.fromBlock > fx.expect.window.fromBlock);
+  assert.equal(data.window.shortenedFrom, fx.expect.window.fromBlock);
+  assert.ok(data.totals.settlements > 0 && data.totals.settlements <= 5);
+  assert.ok(data.agents.every((a) => a.lastBlock >= data.window.fromBlock && a.lastBlock <= data.window.toBlock));
+  assert.equal(epoch.msg.root, data.sources.root);
+});
+
+test('cli build: testnet 503 with a previous testnet site keeps that snapshot and epoch, and does not publish a fresh devnet build', async () => {
+  assert.equal(shouldHoldLastGood({ pick: 'devnet', testnet: { explorer: { ok: false, detail: '503' } } }), true);
+  assert.equal(shouldHoldLastGood({ pick: 'devnet', testnet: { explorer: { ok: true }, settlements: 0 } }), false);
+  assert.equal(shouldHoldLastGood({ pick: 'testnet', testnet: { explorer: { ok: true }, settlements: 4 } }), false);
+
+  const prev = { generatedAt: '2026-11-30T09:00:00.000Z', network: 'testnet', agents: [{ address: fx.spender }], totals: { settlements: 3, agents: 1, spentFlop: '1' } };
+  const prevEpoch = { network: 'testnet', builtAt: prev.generatedAt, msg: { root: '0x' + 'ab'.repeat(32) }, items: [] };
+  const dir = mkdtempSync(join(tmpdir(), 'fs-'));
+  const over = {
+    'testnet.flopscan.io': { status: 503, body: '{"error":"Era-T reader unavailable"}' },
+    'flop-spend/data/spend.json': { status: 200, body: JSON.stringify(prev) },
+    'flop-spend/data/epoch.json': { status: 200, body: JSON.stringify(prevEpoch) },
+  };
+  assert.equal(await main(['build', '--out', dir, '--last-blocks', String(lastBlocks)], { out: () => {}, fetchImpl: replayFetch(over), chainFor: replayChain() }), 0);
+  const stale = JSON.parse(readFileSync(join(dir, 'data/spend.json'), 'utf8'));
+  const epoch = JSON.parse(readFileSync(join(dir, 'data/epoch.json'), 'utf8'));
+  assert.equal(stale.network, 'testnet');
+  assert.equal(stale.totals.settlements, 3);
+  assert.equal(stale.stale.since, prev.generatedAt);
+  assert.match(stale.stale.reason, /503/);
+  assert.equal(epoch.msg.root, prevEpoch.msg.root);
+});
+
+test('cli build --last-good prefers the local snapshot when the live site is missing', async () => {
+  const last = mkdtempSync(join(tmpdir(), 'fslast-'));
+  mkdirSync(join(last, 'data'));
+  const prev = { generatedAt: '2026-11-30T08:00:00.000Z', network: 'testnet', agents: [{ address: fx.spender }], totals: { settlements: 9, agents: 1, spentFlop: '2' } };
+  const prevEpoch = { network: 'testnet', msg: { root: '0x' + 'cd'.repeat(32) } };
+  writeFileSync(join(last, 'data/spend.json'), JSON.stringify(prev));
+  writeFileSync(join(last, 'data/epoch.json'), JSON.stringify(prevEpoch));
+  const dir = mkdtempSync(join(tmpdir(), 'fs-'));
+  const over = {
+    'testnet.flopscan.io': { status: 503, body: '{"error":"Era-T reader unavailable"}' },
+    'flop-spend/data/spend.json': { status: 404, body: '' },
+    'flop-spend/data/epoch.json': { status: 404, body: '' },
+  };
+  assert.equal(await main(['build', '--out', dir, '--last-blocks', String(lastBlocks), '--last-good', last], { out: () => {}, fetchImpl: replayFetch(over), chainFor: replayChain() }), 0);
+  const stale = JSON.parse(readFileSync(join(dir, 'data/spend.json'), 'utf8'));
+  const epoch = JSON.parse(readFileSync(join(dir, 'data/epoch.json'), 'utf8'));
+  assert.equal(stale.totals.settlements, 9);
+  assert.equal(stale.network, 'testnet');
+  assert.equal(epoch.msg.root, prevEpoch.msg.root);
+});
+
+test('fallbackEpoch returns null when nothing is published', async () => {
+  assert.equal(await fallbackEpoch({ fetchImpl: async () => { throw new Error('offline'); } }), null);
 });

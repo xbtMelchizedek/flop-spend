@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // flop-spend: has this address spent on Flop inference yet? Explorer rows, re-read on chain.
-import { readFileSync, writeFileSync, mkdirSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, realpathSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import { hasSpent } from './hasSpent.mjs';
 import { networkStatus } from './status.mjs';
-import { buildData, fallbackData, SITE } from './build.mjs';
+import { buildData, fallbackData, fallbackEpoch, shouldHoldLastGood, SITE } from './build.mjs';
 import { InputError } from './explorer.mjs';
 import { MEASURED, DOCS } from './docs.mjs';
 
@@ -15,7 +15,7 @@ const HELP = `flop-spend ${VERSION}: settled Flop inference spend per address, c
   flop-spend has-spent <SS58 address> [--network auto|devnet|testnet] [--check 3] [--max-rows 1000] [--json]
   flop-spend status                     which network is measurable now (testnet once it has settlements)
   flop-spend mcp                        stdio MCP server: flop_has_spent, flop_spend_status
-  flop-spend build [--out _site] [--last-blocks 86400]
+  flop-spend build [--out _site] [--last-blocks 86400] [--last-good DIR]
 
 has-spent exit codes: 0 yes (newest settlements re-read on chain and they agree), 1 no, 2 error or the chain disagrees.
 Measured: ${MEASURED}
@@ -72,12 +72,21 @@ export async function main(argv, { out = console.log, fetchImpl, chainFor } = {}
     if (cmd === 'build') {
       const dir = o.out ?? '_site';
       mkdirSync(`${dir}/data`, { recursive: true });
+      const lastGood = readLastGood(o['last-good']);
       let data; let epoch = null;
       try {
+        const status = await networkStatus({ fetchImpl });
+        // When testnet should be measured but its explorer is down, keep the last good build (preferably
+        // testnet) marked stale. Do not publish a fresh devnet measurement as current.
+        if (shouldHoldLastGood(status) && (lastGood.spend || await peekPrev(fetchImpl))) {
+          throw new Error(status.reason);
+        }
         ({ data, epoch } = await buildData({ lastBlocks: num(o['last-blocks'], '--last-blocks', 86400), maxRows: num(o['max-rows'], '--max-rows', 3000), fetchImpl, chainFor }));
       } catch (e) {
-        // Degrade, don't fail the deploy: last good data marked stale, or an empty state with the reason.
-        data = await fallbackData(e.problems ? `cross-check failed: ${JSON.stringify(e.problems.slice(0, 3))}` : e.message, { fetchImpl });
+        // Degrade, don't fail the deploy: last good data and epoch marked stale, or an empty state with the reason.
+        const reason = e.problems ? `cross-check failed: ${JSON.stringify(e.problems.slice(0, 3))}` : e.message;
+        data = await fallbackData(reason, { fetchImpl, local: lastGood.spend });
+        epoch = data.stale ? await fallbackEpoch({ fetchImpl, local: lastGood.epoch }) : null;
         try { data.status ??= await networkStatus({ fetchImpl }); } catch { /* keep going */ }
       }
       writeFileSync(`${dir}/data/spend.json`, JSON.stringify(data, null, 1) + '\n');
@@ -146,6 +155,24 @@ function serveMcp(opts) {
     if (res) process.stdout.write(JSON.stringify(res) + '\n');
   });
   return new Promise((resolve) => rl.on('close', () => resolve(0)));
+}
+
+
+function readJsonIf(path) {
+  try { if (path && existsSync(path)) return JSON.parse(readFileSync(path, 'utf8')); } catch { /* ignore */ }
+  return undefined;
+}
+
+function readLastGood(dir) {
+  if (!dir) return { spend: undefined, epoch: undefined };
+  return { spend: readJsonIf(`${dir}/data/spend.json`), epoch: readJsonIf(`${dir}/data/epoch.json`) };
+}
+
+async function peekPrev(fetchImpl) {
+  try {
+    const prev = await fallbackData('peek', { fetchImpl });
+    return Array.isArray(prev.agents) && !prev.unavailable;
+  } catch { return false; }
 }
 
 function isEntry() {

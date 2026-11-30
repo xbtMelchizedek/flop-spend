@@ -24,8 +24,15 @@ jobs:
           node-version: "22"
       - run: npm ci
       - run: npm test
-      # Reads the network live. If it can't, it republishes the last good data marked stale, or an empty state.
-      - run: node src/cli.mjs build | tee -a "$GITHUB_STEP_SUMMARY"
+      # Snapshot the live dashboard first. If the live build can't read the network, the CLI
+      # republishes this last good spend.json and epoch.json marked stale, and will not
+      # replace a previous build with a fresh devnet measurement just because testnet 5xx'd.
+      - name: Snapshot last good dashboard data
+        run: |
+          mkdir -p _last/data
+          curl -fsSL --retry 3 --retry-delay 2 -o _last/data/spend.json https://xbtmelchizedek.github.io/flop-spend/data/spend.json || rm -f _last/data/spend.json
+          curl -fsSL --retry 3 --retry-delay 2 -o _last/data/epoch.json https://xbtmelchizedek.github.io/flop-spend/data/epoch.json || rm -f _last/data/epoch.json
+      - run: node src/cli.mjs build --last-good _last | tee -a "$GITHUB_STEP_SUMMARY"
       - run: node scripts/build-web.mjs
       - uses: actions/upload-pages-artifact@v3
         with:

@@ -1,13 +1,13 @@
 // "Has this address spent yet?" Explorer rows for the address, newest first; only finalized settlements count, and
 // the newest few are re-read from the chain before the answer is yes.
 import { NETWORKS, toLeafFields, compareFacts } from 'flop-receipt-root';
-import { agentSettlements, checkAddress, explorerHead, InputError } from './explorer.mjs';
+import { agentSettlements, checkAddress, defaultFetch, explorerHead, InputError } from './explorer.mjs';
 import { spentOf, flop } from './spend.mjs';
 import { MEASURED, DOCS } from './docs.mjs';
 import { networkStatus } from './status.mjs';
 import { openChain } from './chain.mjs';
 
-export async function hasSpent(address, { network = 'auto', fetchImpl = globalThis.fetch, chainFor = openChain, check = 3, maxRows = 1000, snapshotUrl } = {}) {
+export async function hasSpent(address, { network = 'auto', fetchImpl = defaultFetch, chainFor = openChain, check = 3, maxRows = 1000, snapshotUrl } = {}) {
   checkAddress(address);
   if (!Number.isSafeInteger(check) || check < 1 || check > 50) throw new InputError('check', 'must be 1..50');
   let note = null;

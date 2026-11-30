@@ -2,11 +2,11 @@
 // tracker shows devnet and says why. The readiness signal is justweight's testnet watcher (its published snapshot
 // carries the stage every 2 hours), plus one direct read of the testnet explorer.
 import { NETWORKS, finalizedHead } from 'flop-receipt-root';
-import { getJson } from './explorer.mjs';
+import { getJson, defaultFetch } from './explorer.mjs';
 
 export const JUSTWEIGHT_SNAPSHOT = 'https://xbtmelchizedek.github.io/justweight/data/snapshot.json';
 
-export async function networkStatus({ fetchImpl = globalThis.fetch, snapshotUrl = JUSTWEIGHT_SNAPSHOT } = {}) {
+export async function networkStatus({ fetchImpl = defaultFetch, snapshotUrl = JUSTWEIGHT_SNAPSHOT } = {}) {
   const testnet = { explorer: null, settlements: null, watch: null };
   try {
     const snap = await getJson(fetchImpl, snapshotUrl);
